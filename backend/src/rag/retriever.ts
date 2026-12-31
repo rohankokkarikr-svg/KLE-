@@ -57,18 +57,47 @@ interface KnowledgeRow {
   conflict_note: string | null;
 }
 
+interface FacultyRow {
+  id: string;
+  full_name: string;
+  designation: string;
+  qualification: string | null;
+  special_roles: unknown;
+  verification_status: VerificationStatus;
+  source_reference: string;
+  content: string;
+}
+
 const STOPWORDS = new Set([
   'the', 'and', 'for', 'are', 'was', 'were', 'what', 'when', 'where', 'which', 'who',
   'how', 'can', 'does', 'did', 'will', 'with', 'about', 'from', 'that', 'this', 'there',
   'their', 'have', 'has', 'had', 'tell', 'give', 'please', 'explain', 'college', 'bca',
-  'kle', 'gokak', 'info', 'information', 'details',
+  'kle', 'gokak', 'info', 'information', 'details', 'student', 'students',
 ]);
 
 export function extractQueryTokens(query: string): string[] {
-  return query
+  const normalized = query
     .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter((t) => t.length >= 3 && !STOPWORDS.has(t));
+    .replace(/\bma['’]?am\b/g, 'madam')
+    .replace(/\b([1-6])(?:st|nd|rd|th)?\s*(?:sem|semester)\b/g, (_, num: string) => {
+      const ordinals: Record<string, string> = {
+        '1': '1st',
+        '2': '2nd',
+        '3': '3rd',
+        '4': '4th',
+        '5': '5th',
+        '6': '6th',
+      };
+      return `${ordinals[num] ?? num} semester`;
+    });
+
+  return Array.from(
+    new Set(
+      normalized
+        .split(/[^a-z0-9]+/)
+        .filter((t) => t.length >= 3 && !STOPWORDS.has(t))
+    )
+  );
 }
 
 const SETTINGS_CACHE_TTL_MS = 60_000;
@@ -155,6 +184,27 @@ async function hasIndexedDocuments(supabase: SupabaseClient): Promise<boolean> {
   }
 }
 
+async function fetchActiveFaculty(supabase: SupabaseClient): Promise<FacultyRow[]> {
+  try {
+    const query = supabase
+      .from('faculty')
+      .select(
+        'id, full_name, designation, qualification, special_roles, verification_status, source_reference, content'
+      ) as unknown as {
+      eq?: (col: string, val: boolean) => {
+        limit?: (n: number) => PromiseLike<{ data: FacultyRow[] | null; error: unknown }>;
+      };
+    };
+    if (typeof query.eq !== 'function') return [];
+    const eqRes = query.eq('is_active', true);
+    if (!eqRes || typeof eqRes.limit !== 'function') return [];
+    const { data, error } = await eqRes.limit(50);
+    return !error && Array.isArray(data) ? data : [];
+  } catch {
+    return [];
+  }
+}
+
 export async function searchCollegeKnowledge(
   supabase: SupabaseClient,
   query: string,
@@ -186,8 +236,8 @@ export async function searchCollegeKnowledge(
       ? generateEmbedding(query).catch(() => null)
       : Promise.resolve(null);
 
-  // 1. Fetch settings, College Profile, Structured Knowledge Items & indexed-doc presence concurrently
-  const [settings, { data: profileRow }, { data: rawItems }, docsExist, precomputedEmbedding] =
+  // 1. Fetch settings, College Profile, Structured Knowledge Items, Faculty & indexed-doc presence concurrently
+  const [settings, { data: profileRow }, { data: rawItems }, rawFaculty, docsExist, precomputedEmbedding] =
     await Promise.all([
       getRagSettings(supabase),
       supabase
@@ -206,6 +256,7 @@ export async function searchCollegeKnowledge(
         .not('verification_status', 'in', '("OUTDATED","ARCHIVED")')
         .limit(40)
         .returns<KnowledgeRow[]>(),
+      fetchActiveFaculty(supabase),
       docsKnownEmpty ? Promise.resolve(false) : hasIndexedDocuments(supabase),
       earlyEmbeddingPromise,
     ]);
@@ -239,6 +290,41 @@ export async function searchCollegeKnowledge(
     .sort((a, b) => b.score - a.score)
     .slice(0, 4)
     .map((e) => e.item);
+
+  const matchedFaculty = rawFaculty
+    .filter(() => !options.category || options.category === 'faculty')
+    .filter((fac) => !['OUTDATED', 'ARCHIVED'].includes(fac.verification_status))
+    .filter((fac) => options.includeUnverified !== false || fac.verification_status === 'VERIFIED_OFFICIAL')
+    .map((fac) => {
+      const rolesText = Array.isArray(fac.special_roles) ? fac.special_roles.join(' ') : '';
+      const nameParts = fac.full_name
+        .toLowerCase()
+        .split(/[^a-z]+/)
+        .filter((p) => p.length >= 4 && !['prof', 'mrs', 'miss'].includes(p));
+      const directNameHit = nameParts.some((part) => tokens.includes(part));
+      const hay = `${fac.full_name} ${fac.designation} ${fac.qualification ?? ''} ${rolesText} ${fac.content}`.toLowerCase();
+
+      let score = directNameHit ? 5 : 0;
+      let matchedCount = 0;
+      for (const token of tokens) {
+        if (hay.includes(token)) {
+          score += 2;
+          matchedCount += 1;
+        }
+      }
+      if (fac.verification_status === 'VERIFIED_OFFICIAL' && matchedCount > 0) {
+        score += 0.5;
+      }
+      return {
+        fac,
+        score,
+        matched: directNameHit || matchedCount >= Math.min(2, Math.max(1, tokens.length)),
+      };
+    })
+    .filter((entry) => entry.matched && entry.score >= 3)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 4)
+    .map((e) => e.fac);
 
   // 2. Hybrid Vector + Full-Text Search over Document Chunks (skip embedding call if 0 indexed docs)
   let matchedChunks: HybridChunkRow[] = [];
@@ -289,6 +375,14 @@ export async function searchCollegeKnowledge(
       verification_status: item.verification_status,
       effective_date: item.effective_date,
     })),
+    ...matchedFaculty.map((fac) => ({
+      source_kind: 'knowledge_item' as const,
+      title: `${fac.full_name} — ${fac.designation}`,
+      category: 'faculty',
+      source_reference: fac.source_reference,
+      verification_status: fac.verification_status,
+      effective_date: null,
+    })),
   ];
 
   // 4. Assemble Prompt Context
@@ -332,12 +426,31 @@ Content: ${item.content}${item.conflict_note ? `\nConflict Note: ${item.conflict
     );
   }
 
+  if (matchedFaculty.length > 0) {
+    contextSections.push(
+      'MATCHING VERIFIED FACULTY RECORDS:\n' +
+        matchedFaculty
+          .map((fac, idx) => {
+            const roles = Array.isArray(fac.special_roles) && fac.special_roles.length > 0
+              ? fac.special_roles.join(', ')
+              : 'General Faculty';
+            return `[Faculty ${idx + 1}] Name: ${fac.full_name} | Designation: ${fac.designation} | Qualification: ${fac.qualification ?? 'N/A'} | Special Roles: ${roles} | Status: ${fac.verification_status} | Source: ${fac.source_reference}
+Details: ${fac.content}`;
+          })
+          .join('\n\n')
+    );
+  }
+
   const profileHit =
     tokens.some((t) =>
       ['principal', 'kivati', 'website', 'address', 'byalikata', 'timing', 'timings', 'hours', 'office', 'holiday', 'break', 'university', 'rcub', 'affiliated'].includes(t)
     ) && Boolean(profileRow);
 
-  const noReliableAnswer = matchedChunks.length === 0 && matchedItems.length === 0 && !profileHit;
+  const noReliableAnswer =
+    matchedChunks.length === 0 &&
+    matchedItems.length === 0 &&
+    matchedFaculty.length === 0 &&
+    !profileHit;
 
   return {
     chunks: matchedChunks,

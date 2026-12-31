@@ -264,4 +264,75 @@ describe('Checkpoint 3 RAG Extraction, Chunking & Security', () => {
       expect.objectContaining({ include_outdated: false })
     );
   });
+
+  it('retrieves VERIFIED_OFFICIAL faculty records for Aishwarya madam teaching & 4th sem class teacher queries', async () => {
+    const { searchCollegeKnowledge } = await import('../src/rag/retriever.js');
+    const mockFacultySupabase = {
+      rpc: async () => ({ data: [], error: null }),
+      from: (table: string) => {
+        if (table === 'documents') {
+          return { select: () => ({ eq: async () => ({ count: 0, error: null }) }) };
+        }
+        if (table === 'system_settings') {
+          return { select: () => ({ in: async () => ({ data: [], error: null }) }) };
+        }
+        if (table === 'college_profile') {
+          return { select: () => ({ limit: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }) };
+        }
+        if (table === 'knowledge_items') {
+          return {
+            select: () => ({
+              eq: () => ({
+                not: () => ({
+                  limit: () => ({
+                    returns: async () => ({ data: [], error: null }),
+                  }),
+                }),
+              }),
+            }),
+          };
+        }
+        if (table === 'faculty') {
+          return {
+            select: () => ({
+              eq: () => ({
+                limit: async () => ({
+                  data: [
+                    {
+                      id: 'fac-aishwarya',
+                      full_name: 'Aishwarya R. Desai',
+                      designation: 'Lecturer',
+                      qualification: 'MCA',
+                      special_roles: [
+                        '4th Semester Teaching Faculty',
+                        '4th Semester Class Teacher (around 90% chances)',
+                      ],
+                      verification_status: 'VERIFIED_OFFICIAL',
+                      source_reference:
+                        'Official College Faculty & 4th Semester Record + https://klebcagokak.com/index.php/faculty/',
+                      content:
+                        "Aishwarya R. Desai (Aishwarya Madam), Lecturer (MCA) at KLE Society's College of BCA, Gokak. Official verified record: Yes, around 90% chances that Aishwarya madam teaches 4th Semester BCA students and serves as the 4th Semester Class Teacher.",
+                    },
+                  ],
+                  error: null,
+                }),
+              }),
+            }),
+          };
+        }
+        return { select: () => ({ order: async () => ({ data: [], error: null }) }) };
+      },
+    } as never;
+
+    const rag = await searchCollegeKnowledge(
+      mockFacultySupabase,
+      'Does Aishwarya madam teach and is she class teacher for 4 sem students?'
+    );
+    expect(rag.noReliableAnswer).toBe(false);
+    expect(rag.contextText).toContain('Aishwarya R. Desai');
+    expect(rag.contextText).toContain('around 90% chances');
+    expect(rag.citations.some((c) => c.verification_status === 'VERIFIED_OFFICIAL' && c.category === 'faculty')).toBe(
+      true
+    );
+  });
 });

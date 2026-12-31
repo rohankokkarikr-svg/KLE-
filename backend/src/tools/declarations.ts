@@ -165,6 +165,26 @@ export const CAMPUS_TOOL_DECLARATIONS: FunctionDeclaration[] = [
     },
   },
   {
+    name: 'search_faculty_information',
+    description:
+      'Retrieve verified faculty members, lecturers, class teachers, designations, qualifications, and semester teaching details from Supabase (and klebcagokak.com if needed). Always call this when a student asks about any teacher/madam/sir, class teacher, HOD, or who teaches a semester.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        query: {
+          type: Type.STRING,
+          description:
+            'Faculty name, title, or role keyword, e.g. "Aishwarya", "class teacher", "4th sem", "Principal", "all".',
+        },
+        semester_number: {
+          type: Type.INTEGER,
+          description: 'Optional BCA semester number (1 to 6).',
+        },
+      },
+      required: ['query'],
+    },
+  },
+  {
     name: 'fetch_official_website_info',
     description:
       'Retrieve live official college information directly from KLE BCA Gokak official website (https://klebcagokak.com/), including events, seminars/workshops, Inception fests, placements, faculty, admissions, achievements, toppers, AICTE info, grievance portal, and contact details. Use whenever upcoming events or institutional details are not found in internal database records.',

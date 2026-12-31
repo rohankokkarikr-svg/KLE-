@@ -355,4 +355,53 @@ describe('Checkpoint 5 Gemini Function Calling Tools & Admin Event Security', ()
     expect(pages[0]?.excerpt).not.toContain('alert(1)');
     expect(stripHtmlToText('<nav>Menu</nav><div>Official Content</div>')).toBe('Official Content');
   });
+
+  it('executes search_faculty_information and returns VERIFIED_OFFICIAL Aishwarya R. Desai 4th sem record', async () => {
+    const fakeSupabase = {
+      from: () => ({
+        select: () => ({
+          eq: () => ({
+            order: async () => ({
+              data: [
+                {
+                  id: 'fac-aishwarya',
+                  full_name: 'Aishwarya R. Desai',
+                  designation: 'Lecturer',
+                  qualification: 'MCA',
+                  special_roles: [
+                    '4th Semester Teaching Faculty',
+                    '4th Semester Class Teacher (around 90% chances)',
+                  ],
+                  is_teaching: true,
+                  verification_status: 'VERIFIED_OFFICIAL',
+                  source_reference:
+                    'Official College Faculty & 4th Semester Record + https://klebcagokak.com/index.php/faculty/',
+                  content:
+                    "Aishwarya R. Desai (Aishwarya Madam), Lecturer (MCA). Official verified record: Yes, around 90% chances that Aishwarya madam teaches 4th Semester BCA students and serves as the 4th Semester Class Teacher.",
+                },
+              ],
+              error: null,
+            }),
+          }),
+        }),
+      }),
+    } as never;
+
+    const res = await executeCampusTool(
+      'search_faculty_information',
+      { query: 'Aishwarya class teacher', semester_number: 4 },
+      fakeSupabase
+    );
+
+    expect(res.summary.ok).toBe(true);
+    expect(res.summary.resultCount).toBe(1);
+    const faculty = res.payload.faculty as Array<{
+      full_name: string;
+      verification_status: string;
+      content: string;
+    }>;
+    expect(faculty[0]?.full_name).toBe('Aishwarya R. Desai');
+    expect(faculty[0]?.verification_status).toBe('VERIFIED_OFFICIAL');
+    expect(faculty[0]?.content).toContain('90% chances');
+  });
 });

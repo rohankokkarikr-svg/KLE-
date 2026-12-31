@@ -62,6 +62,11 @@ const SearchFacilitiesSchema = z.object({
     .default('all'),
 });
 
+const SearchFacultySchema = z.object({
+  query: z.string().trim().min(1).max(150),
+  semester_number: z.coerce.number().int().min(1).max(6).optional(),
+});
+
 const OfficialWebsiteSchema = z.object({
   query: z.string().trim().min(1).max(150),
   topic: z
@@ -420,6 +425,65 @@ export async function executeCampusTool(
         return {
           payload,
           summary: { name: toolName, args: parsed.data, ok: true, resultCount: total },
+        };
+      }
+
+      case 'search_faculty_information': {
+        const parsed = SearchFacultySchema.safeParse(args);
+        if (!parsed.success) {
+          return {
+            payload: { ok: false, error: 'Invalid arguments for search_faculty_information' },
+            summary: { name: toolName, args, ok: false, resultCount: 0 },
+          };
+        }
+
+        const { data: facData, error: facErr } = await supabase
+          .from('faculty')
+          .select('id, full_name, designation, qualification, special_roles, is_teaching, verification_status, source_reference, content')
+          .eq('is_active', true)
+          .order('is_teaching', { ascending: false });
+
+        if (facErr) {
+          return {
+            payload: { ok: false, error: facErr.message },
+            summary: { name: toolName, args: parsed.data, ok: false, resultCount: 0 },
+          };
+        }
+
+        const qLower = parsed.data.query.toLowerCase();
+        const terms = qLower
+          .replace(/\bma['’]?am\b/g, 'madam')
+          .split(/[^a-z0-9]+/)
+          .filter((t) => t.length >= 3 && !['the', 'and', 'for', 'does', 'madam', 'sir', 'teach', 'teaches', 'student', 'students', 'sem', 'semester'].includes(t));
+
+        const semTerm = parsed.data.semester_number ? `${parsed.data.semester_number}` : null;
+        const rows = facData ?? [];
+        const matched =
+          qLower === 'all' || qLower === 'faculty' || (terms.length === 0 && !semTerm)
+            ? rows
+            : rows.filter((row) => {
+                const hay = JSON.stringify(row).toLowerCase();
+                const termHit = terms.some((t) => hay.includes(t));
+                const semHit = semTerm ? hay.includes(`${semTerm}th`) || hay.includes(`semester ${semTerm}`) : false;
+                return termHit || semHit;
+              });
+
+        const officialWebsiteInfo =
+          matched.length === 0 && env.NODE_ENV !== 'test'
+            ? await lookupOfficialWebsiteInfo(parsed.data.query, 'faculty', 2).catch(() => null)
+            : null;
+
+        const payload =
+          matched.length > 0
+            ? { ok: true, count: matched.length, faculty: matched }
+            : {
+                ...emptyToolResult('faculty information'),
+                ...(officialWebsiteInfo ? { officialWebsiteInfo } : {}),
+              };
+
+        return {
+          payload,
+          summary: { name: toolName, args: parsed.data, ok: true, resultCount: matched.length },
         };
       }
 
